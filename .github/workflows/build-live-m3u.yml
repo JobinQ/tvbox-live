@@ -1,0 +1,60 @@
+name: build-live-m3u
+
+on:
+  push:
+    paths:
+      - 'live_4k.m3u'
+      - '.github/workflows/build-live-m3u.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepend 4K page
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def split_entries(lines):
+              header, entries, cur = [], [], None
+              for ln in lines:
+                  if ln.startswith('#EXTINF'):
+                      if cur is not None:
+                          entries.append(cur)
+                      cur = [ln]
+                  elif cur is None:
+                      if ln.strip() and not ln.strip().startswith('#EXTM3U'):
+                          header.append(ln)
+                  else:
+                      cur.append(ln)
+              if cur is not None:
+                  entries.append(cur)
+              return header, entries
+
+          hd = Path('live_multi.m3u').read_text(encoding='utf-8').splitlines()
+          extra_raw = [l for l in Path('live_4k.m3u').read_text(encoding='utf-8-sig').splitlines() if l.strip()]
+          extra_raw = [l for l in extra_raw if not l.strip().startswith('#EXTM3U')]
+          _, extra_entries = split_entries(extra_raw)
+          header, entries = split_entries(hd)
+          kept = [e for e in entries if 'group-title="4K频道"' not in e[0]]
+          out = ['#EXTM3U']
+          for e in extra_entries + kept:
+              out.extend(e)
+          Path('live_multi.m3u').write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
+          print('4K entries:', len(extra_entries), 'total entries:', len(extra_entries) + len(kept))
+          PY
+      - name: Commit if changed
+        run: |
+          if git diff --quiet -- live_multi.m3u; then
+            echo "no change"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add live_multi.m3u
+          git commit -m "live: refresh 4K page from live_4k.m3u"
+          git push
