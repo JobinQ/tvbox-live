@@ -1,0 +1,42 @@
+name: sync-live-m3u
+
+on:
+  push:
+    paths:
+      - '.github/live_sync_url.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and install live_multi.m3u
+        run: |
+          set -e
+          URL=$(tr -d '\r\n' < .github/live_sync_url.txt)
+          echo "source: $URL"
+          curl -fsSL --retry 3 --max-time 120 -o /tmp/live_multi.m3u "$URL"
+          python3 - <<'PY'
+          from pathlib import Path
+          data = Path('/tmp/live_multi.m3u').read_text(encoding='utf-8')
+          assert data.startswith('#EXTM3U'), 'not an m3u file'
+          assert 'group-title="4K频道"' in data, '4K page missing'
+          lines = [l for l in data.splitlines() if l.strip()]
+          assert len(lines) > 600, 'too few lines: %d' % len(lines)
+          Path('live_multi.m3u').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+          print('lines:', len(lines))
+          PY
+      - name: Commit if changed
+        run: |
+          if git diff --quiet -- live_multi.m3u; then
+            echo "no change"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add live_multi.m3u
+          git commit -m "live: sync live_multi.m3u from upstream list"
+          git push
